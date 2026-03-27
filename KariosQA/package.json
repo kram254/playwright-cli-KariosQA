@@ -1,0 +1,29 @@
+{
+  "name": "karios-qa",
+  "version": "1.0.0",
+  "description": "KariosQA — Quality Intelligence System for Karios AI",
+  "scripts": {
+    "test": "playwright test",
+    "test:frontend": "playwright test tests/frontend/",
+    "test:backend": "playwright test tests/backend/",
+    "test:performance": "playwright test tests/performance/",
+    "test:visual": "playwright test tests/visual/",
+    "test:smoke": "playwright test --grep @smoke",
+    "test:ci": "playwright test --reporter=json,html",
+    "test:headed": "playwright test --headed",
+    "dashboard": "cd dashboard && npm run dev",
+    "agent": "cd agent && python qa_server.py",
+    "report": "playwright show-report",
+    "codegen": "playwright codegen http://localhost:3000",
+    "install:all": "npm install && cd dashboard && npm install",
+    "start": "concurrently \"npm run agent\" \"npm run dashboard\""
+  },
+  "dependencies": {
+    "concurrently": "^8.2.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.44.0",
+    "@types/node": "^20.12.0",
+    "typescript": "^5.4.5"
+  }
+}
