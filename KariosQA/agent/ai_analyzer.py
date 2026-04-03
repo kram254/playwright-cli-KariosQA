@@ -7,9 +7,86 @@ and suggest actionable fixes.
 import os
 import json
 from typing import Optional
-from anthropic import Anthropic
 
-client = Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY", ""))
+_ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
+_OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+_OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
+_TOGETHER_API_KEY = os.environ.get("TOGETHER_API_KEY", "")
+
+_OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o")
+_OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "anthropic/claude-3.5-sonnet")
+_TOGETHER_MODEL = os.environ.get("TOGETHER_MODEL", "meta-llama/Llama-3.3-70B-Instruct-Turbo")
+
+
+def _get_active_provider() -> str:
+    if _ANTHROPIC_API_KEY:
+        return "anthropic"
+    if _OPENAI_API_KEY:
+        return "openai"
+    if _OPENROUTER_API_KEY:
+        return "openrouter"
+    if _TOGETHER_API_KEY:
+        return "together"
+    return "none"
+
+
+def _has_any_key() -> bool:
+    return bool(_ANTHROPIC_API_KEY or _OPENAI_API_KEY or _OPENROUTER_API_KEY or _TOGETHER_API_KEY)
+
+
+def _call_anthropic(system: str, prompt: str, max_tokens: int) -> str:
+    from anthropic import Anthropic
+    c = Anthropic(api_key=_ANTHROPIC_API_KEY)
+    response = c.messages.create(
+        model="claude-sonnet-4-6",
+        max_tokens=max_tokens,
+        system=system,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    return response.content[0].text
+
+
+def _call_openai_compat(base_url: str, api_key: str, model: str, system: str, prompt: str, max_tokens: int) -> str:
+    from openai import OpenAI
+    c = OpenAI(api_key=api_key, base_url=base_url)
+    response = c.chat.completions.create(
+        model=model,
+        max_tokens=max_tokens,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": prompt},
+        ],
+    )
+    return response.choices[0].message.content
+
+
+def _call_llm(system: str, prompt: str, max_tokens: int = 1024) -> str:
+    errors = []
+    if _ANTHROPIC_API_KEY:
+        try:
+            return _call_anthropic(system, prompt, max_tokens)
+        except Exception as e:
+            errors.append(f"anthropic: {e}")
+            print(f"LLM routing: Anthropic failed ({e}), trying OpenAI")
+    if _OPENAI_API_KEY:
+        try:
+            return _call_openai_compat("https://api.openai.com/v1", _OPENAI_API_KEY, _OPENAI_MODEL, system, prompt, max_tokens)
+        except Exception as e:
+            errors.append(f"openai: {e}")
+            print(f"LLM routing: OpenAI failed ({e}), trying OpenRouter")
+    if _OPENROUTER_API_KEY:
+        try:
+            return _call_openai_compat("https://openrouter.ai/api/v1", _OPENROUTER_API_KEY, _OPENROUTER_MODEL, system, prompt, max_tokens)
+        except Exception as e:
+            errors.append(f"openrouter: {e}")
+            print(f"LLM routing: OpenRouter failed ({e}), trying Together AI")
+    if _TOGETHER_API_KEY:
+        try:
+            return _call_openai_compat("https://api.together.xyz/v1", _TOGETHER_API_KEY, _TOGETHER_MODEL, system, prompt, max_tokens)
+        except Exception as e:
+            errors.append(f"together: {e}")
+            print(f"LLM routing: Together AI failed ({e})")
+    raise RuntimeError(f"All LLM providers failed: {'; '.join(errors)}")
 
 SYSTEM_PROMPT = """You are KariosQA's AI diagnostic engine — a senior QA engineer and software architect
 embedded in the Karios AI quality system.
@@ -48,7 +125,7 @@ async def analyze_failure(
     Analyze a single test failure using Claude.
     Returns structured insights including root cause and fix suggestions.
     """
-    if not client.api_key:
+    if not _has_any_key():
         return _fallback_analysis(error_message)
 
     context_str = ""
@@ -74,14 +151,7 @@ async def analyze_failure(
 Provide your analysis as JSON."""
 
     try:
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1024,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = response.content[0].text.strip()
-        # Extract JSON from response
+        text = _call_llm(SYSTEM_PROMPT, prompt, max_tokens=1024).strip()
         if "```json" in text:
             text = text.split("```json")[1].split("```")[0].strip()
         elif "```" in text:
@@ -103,7 +173,7 @@ async def analyze_run_summary(
     Generate a high-level AI summary of an entire test run.
     Identifies systemic issues, trends, and priorities.
     """
-    if not client.api_key:
+    if not _has_any_key():
         return _fallback_run_summary(run_stats)
 
     pass_rate = (
@@ -150,13 +220,7 @@ Provide a strategic summary as JSON with:
 }}"""
 
     try:
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1500,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        text = response.content[0].text.strip()
+        text = _call_llm(SYSTEM_PROMPT, prompt, max_tokens=1500).strip()
         if "```json" in text:
             text = text.split("```json")[1].split("```")[0].strip()
         elif "```" in text:
@@ -172,8 +236,9 @@ async def chat_with_qa(question: str, run_context: dict = None) -> str:
     Interactive chat with the KariosQA AI assistant.
     Users can ask questions like "why is the chat test failing?" or "run smoke tests".
     """
-    if not client.api_key:
-        return "AI chat requires ANTHROPIC_API_KEY to be set."
+    if not _has_any_key():
+        provider_hint = "ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or TOGETHER_API_KEY"
+        return f"AI chat requires at least one LLM API key to be set ({provider_hint})."
 
     context = ""
     if run_context:
@@ -185,13 +250,7 @@ Current run context:
 - Pass rate: {run_context.get('pass_rate', 'unknown')}%
 - Recent failures: {json.dumps(run_context.get('recent_failures', [])[:3], indent=2)}"""
 
-    response = client.messages.create(
-        model="claude-sonnet-4-6",
-        max_tokens=1024,
-        system=SYSTEM_PROMPT + context,
-        messages=[{"role": "user", "content": question}],
-    )
-    return response.content[0].text
+    return _call_llm(SYSTEM_PROMPT + context, question, max_tokens=1024)
 
 
 def _fallback_analysis(error_message: str) -> dict:
@@ -210,7 +269,7 @@ def _fallback_analysis(error_message: str) -> dict:
         "severity": "medium",
         "root_cause": f"Test failure: {error[:100]}",
         "category": category,
-        "explanation": "Set ANTHROPIC_API_KEY to enable AI-powered root cause analysis.",
+        "explanation": "Set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or TOGETHER_API_KEY to enable AI-powered root cause analysis.",
         "fix_suggestion": "Check if the application is running and accessible.",
         "code_hint": None,
         "related_tests": [],
@@ -226,9 +285,9 @@ def _fallback_run_summary(run_stats: dict) -> dict:
         "health_score": int(pass_rate),
         "overall_status": "healthy" if pass_rate >= 95 else "degraded" if pass_rate >= 80 else "critical",
         "key_findings": [f"Pass rate: {pass_rate}%", f"Total tests: {total}"],
-        "top_priority": "Set ANTHROPIC_API_KEY for AI-powered insights",
+        "top_priority": "Set an LLM API key (ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or TOGETHER_API_KEY) for AI-powered insights",
         "systemic_issues": [],
         "kpi_alerts": [],
-        "recommendations": ["Enable AI analysis by setting ANTHROPIC_API_KEY"],
+        "recommendations": ["Enable AI analysis by setting ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY, or TOGETHER_API_KEY"],
         "confidence": "low",
     }
